@@ -627,6 +627,10 @@ int _cg_win_get_cursor_position(int *rows, int *cols);
 int _cg_win_get_window_size(int *rows, int *cols);
 void _cg_win_read_key();
 
+DWORD _cg_win_orig_in_mode = 0;
+HANDLE _cg_win_hin = INVALID_HANDLE_VALUE;
+int _cg_win_raw_mode_enabled = 0;
+
 void _cg_win_time_init(void)
 {
     QueryPerformanceFrequency(&(_cg_gfx_context->_cg_qpc_freq));
@@ -897,12 +901,13 @@ cg_canvas_t *cg_make_canvas(cg_uint w, cg_uint h)
         exit(-1);
     }
 
-    // allocate cells
+    // initialize cells
+    cg_cell_t default_cell = {_CG_DEFAULT_BACKGROUND_CHAR, default_bg_colour, default_fg_colour};
     for (cg_uint i = 0; i < h; i++)
     {
         for (cg_uint j = 0; j < w; j++)
         {
-            canvas->cells[(i * w) + j] = *cg_make_cell(_CG_DEFAULT_BACKGROUND_CHAR, default_bg_colour, default_fg_colour);
+            canvas->cells[(i * w) + j] = default_cell;
         }
     }
     return canvas;
@@ -1086,6 +1091,10 @@ void _cg_win_term_enable_raw_mode()
         cg_err_fatal_msg("SetConsoleMode");
     }
 
+    _cg_win_hin = _cg_gfx_context->_cg_hin;
+    _cg_win_orig_in_mode = _cg_gfx_context->_cg_orig_in_mode;
+    _cg_win_raw_mode_enabled = 1;
+
     atexit(_cg_term_disable_raw_mode);
 
     // Enable vt100
@@ -1104,7 +1113,11 @@ void _cg_win_term_enable_raw_mode()
 
 void _cg_win_term_disable_raw_mode()
 {
-    SetConsoleMode(_cg_gfx_context->_cg_hin, _cg_gfx_context->_cg_orig_in_mode);
+    if (_cg_win_raw_mode_enabled && _cg_win_hin != INVALID_HANDLE_VALUE)
+    {
+        SetConsoleMode(_cg_win_hin, _cg_win_orig_in_mode);
+        _cg_win_raw_mode_enabled = 0;
+    }
 }
 #endif
 
@@ -1257,6 +1270,10 @@ int _cg_term_flush_command_buffer(_cg_term_command_buffer_t *buffer)
 
     // use simple fwrite instead of expensive puts and flush
 #if CG_PLATFORM_WINDOWS
+    if (_cg_gfx_context == NULL)
+    {
+        return -1;
+    }
     // fwrite(buffer->buffer, 1, buffer->length, stdout);
     DWORD written = 0;
     BOOL ok = FALSE;
@@ -1447,6 +1464,10 @@ int _cg_get_window_size(int *rows, int *cols)
 #if CG_PLATFORM_WINDOWS
 void _cg_win_read_key()
 {
+    if (_cg_gfx_context == NULL)
+    {
+        return;
+    }
     _cg_gfx_context->key_counter = 0;
     for (int i = 0; i < 128; i++)
     {
@@ -1520,6 +1541,10 @@ void _cg_win_read_key()
 #if CG_PLATFORM_POSIX
 void _cg_posix_read_key()
 {
+    if (_cg_gfx_context == NULL)
+    {
+        return;
+    }
     _cg_gfx_context->key_counter = 0;
     for (int i = 0; i < 128; i++)
     {
@@ -1528,15 +1553,11 @@ void _cg_posix_read_key()
     }
 
     int read_count = 0;
-    while (1)
+    while (read_count < 128)
     {
         char c = '\0';
-        if (read(STDIN_FILENO, &c, 1) == -1 && errno != EAGAIN)
-        {
-            break;
-        }
-
-        if (c == '\0')
+        ssize_t nread = read(STDIN_FILENO, &c, 1);
+        if (nread <= 0 || c == '\0')
         {
             break;
         }
@@ -1905,16 +1926,16 @@ int cg_create_graphics(cg_uint w, cg_uint h)
     // allocate the graphics context
     _cg_gfx_context = (_cg_graphics_context_t *)_CG_CALLOC(1, sizeof(_cg_graphics_context_t));
 
-#if CG_PLATFORM_WINDOWS
-    // if windows init time
-    _cg_win_time_init();
-#endif
-
     if (_cg_gfx_context == NULL)
     {
         printf("FATAL Error: Unable to allocate graphics context.\n");
         return -1;
     }
+
+#if CG_PLATFORM_WINDOWS
+    // if windows init time
+    _cg_win_time_init();
+#endif
 
     _cg_clock_get_time(&(_cg_gfx_context->start_time));
     _cg_gfx_context->prev_time = _cg_gfx_context->start_time;
@@ -2058,17 +2079,32 @@ void cg_end_draw()
 
 void cg_destroy_graphics()
 {
+    if (_cg_buffer != NULL)
+    {
+        // flush and dispose the command buffer before freeing context
+        _cg_term_flush_command_buffer(_cg_buffer);
+        _cg_term_dispose_command_buffer(_cg_buffer);
+        _cg_buffer = NULL;
+    }
+
+    if (canvas_current != NULL)
+    {
+        cg_dispose_canvas(canvas_current);
+        canvas_current = NULL;
+    }
+
+    if (canvas_previous != NULL)
+    {
+        cg_dispose_canvas(canvas_previous);
+        canvas_previous = NULL;
+    }
+
     // free the graphics context
     if (_cg_gfx_context != NULL)
     {
         _CG_FREE(_cg_gfx_context);
+        _cg_gfx_context = NULL;
     }
-
-    // flush the command buffer
-    _cg_term_flush_command_buffer(_cg_buffer);
-
-    // dispose of the command buffer
-    _cg_term_dispose_command_buffer(_cg_buffer);
 }
 
 void cg_exit_graphics()

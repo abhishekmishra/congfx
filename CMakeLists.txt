@@ -2,7 +2,14 @@ cmake_minimum_required(VERSION 3.16)
 
 project(congfx LANGUAGES C)
 
+option(CONGFX_BUILD_TESTS "Build ConGfx unit tests" ON)
+include(CTest)
+
 add_subdirectory(examples)
+
+if(CONGFX_BUILD_TESTS AND BUILD_TESTING)
+    add_subdirectory(tests)
+endif()
 
 find_package(Doxygen QUIET)
 find_program(MKDOCS_EXECUTABLE NAMES mkdocs)
